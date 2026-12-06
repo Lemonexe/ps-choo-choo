@@ -26,6 +26,7 @@ let state = initialState(),
   running = false,
   dirty = true;
 let playbackSpeed = 1;
+let ashChuteOpen = false;
 let efficiencyTipDismissed = false;
 let lastSave = 0,
   toastTimer = 0;
@@ -135,7 +136,7 @@ function save(): void {
 function setRunning(value: boolean): void {
   running = value;
   element("canvas-paused").hidden = running;
-  if (!running) state = { ...state, controls: { ...state.controls, vent: false, blowdown: false } };
+  if (!running) releaseHeldControls();
   const button = element<HTMLButtonElement>("run");
   const label = running ? "Pause simulation" : "Resume simulation";
   button.setAttribute("aria-label", label);
@@ -155,7 +156,7 @@ function report(error: unknown): void {
 }
 function advance(): void {
   try {
-    const next = step(state); // Assignment only after every next-state check succeeds.
+    const next = step(state, DT, { ashChuteOpen }); // Assign only after every next-state check succeeds.
     state = next.state;
     diagnostics = next.diagnostics;
     dirty = true;
@@ -353,42 +354,43 @@ element("coal-charge").addEventListener("click", () => {
   save();
 });
 
-function holdValve(id: "vent" | "blowdown", value: boolean): void {
-  state = { ...state, controls: { ...state.controls, [id]: value } };
+const heldControls = ["vent", "blowdown", "ash-chute"] as const;
+function holdControl(id: (typeof heldControls)[number], value: boolean): void {
+  if (id === "ash-chute") ashChuteOpen = value;
+  else state = { ...state, controls: { ...state.controls, [id]: value } };
   element(id).classList.toggle("held", value);
   element(id).setAttribute("aria-pressed", String(value));
   dirty = true;
 }
-for (const id of ["vent", "blowdown"] as const) {
+for (const id of heldControls) {
   const button = element<HTMLButtonElement>(id);
   button.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     button.setPointerCapture(e.pointerId);
-    holdValve(id, true);
+    holdControl(id, true);
   });
   for (const event of ["pointerup", "pointercancel", "lostpointercapture"] as const)
-    button.addEventListener(event, () => holdValve(id, false));
+    button.addEventListener(event, () => holdControl(id, false));
   button.addEventListener("keydown", (e) => {
     if (e.key === " " || e.key === "Enter") {
       e.preventDefault();
-      holdValve(id, true);
+      holdControl(id, true);
     }
   });
   button.addEventListener("keyup", (e) => {
     if (e.key === " " || e.key === "Enter") {
       e.preventDefault();
-      holdValve(id, false);
+      holdControl(id, false);
     }
   });
-  button.addEventListener("blur", () => holdValve(id, false));
+  button.addEventListener("blur", () => holdControl(id, false));
 }
-function releaseValves(): void {
-  holdValve("vent", false);
-  holdValve("blowdown", false);
+function releaseHeldControls(): void {
+  for (const id of heldControls) holdControl(id, false);
 }
 window.addEventListener("blur", () => {
   holdWhistle(false);
-  releaseValves();
+  releaseHeldControls();
   save();
 });
 document.addEventListener("visibilitychange", () => {
@@ -401,7 +403,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", () => {
   holdWhistle(false);
   audio.silence();
-  releaseValves();
+  releaseHeldControls();
   save();
 });
 

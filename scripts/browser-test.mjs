@@ -164,6 +164,12 @@ try {
   assert.equal(await page.locator("#run").getAttribute("aria-label"), "Pause simulation");
   assert.equal(await page.locator("#run span").textContent(), "Ⅱ");
   await page.waitForFunction(() => window.renderedPlumes.chimney);
+  const ashChute = page.getByRole("button", { name: "Hold to open ash chute" });
+  await ashChute.hover();
+  await page.mouse.down();
+  assert.equal(await ashChute.getAttribute("aria-pressed"), "true");
+  await page.mouse.up();
+  assert.equal(await ashChute.getAttribute("aria-pressed"), "false");
   await page.locator("#vent").hover();
   await page.mouse.down();
   assert.equal(await page.locator("#vent").evaluate((el) => el.classList.contains("held")), true);

@@ -41,6 +41,16 @@ test("initial warm boiler is atmospheric, filled and unlit", () => {
   assert.equal(s.fire.coal, 0);
   assert.equal(s.controls.brake, 1);
 });
+test("the ash chute dumps five percent of an unlit coal bed per simulated second", () => {
+  let state = addCoal(initialState());
+  for (let tick = 0; tick < 50; tick++) {
+    const result = step(state, 0.02, { ashChuteOpen: true });
+    balances(result);
+    state = result.state;
+  }
+  assert.ok(Math.abs(state.fire.coal - DESIGN.coalChunk * 0.95) < 1e-10);
+  assert.equal(step(state).state.fire.coal, state.fire.coal);
+});
 test("ticks are pure and conserve mass and thermal/chemical energy across all stream paths", () => {
   for (const condenser of [false, true])
     for (const vent of [false, true]) {

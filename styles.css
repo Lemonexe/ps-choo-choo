@@ -907,6 +907,9 @@ dialog .button {
     align-items: center;
     margin-bottom: 8px;
   }
+  .aux-controls > #ash-chute {
+    grid-column: 1/-1;
+  }
   .aux-controls > .switch-line {
     grid-column: 1/-1;
     gap: 12px;

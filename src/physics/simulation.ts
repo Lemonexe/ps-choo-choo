@@ -26,6 +26,8 @@ import {
 } from "./thermo.js";
 import { DESIGN, DT, type Alert, type Diagnostics, type State, type Step } from "./types.js";
 
+const ASH_CHUTE_COAL_FRACTION_PER_SECOND = 0.05;
+
 export function initialState(): State {
   const feed = pt(ATM, DESIGN.ambient);
   return {
@@ -225,7 +227,7 @@ export function inspect(s: State): Diagnostics {
 }
 
 /** One tick. No mutation of previous state, no retained trajectory or module cache. */
-export function step(previous: State, dt = DT): Step {
+export function step(previous: State, dt = DT, { ashChuteOpen = false } = {}): Step {
   validateState(previous);
   if (!(dt > 0 && dt <= 0.02))
     throw new SimulationError("Euler step must be in (0, 0.02] seconds.");
@@ -288,6 +290,10 @@ export function step(previous: State, dt = DT): Step {
     pump = hydraulicPump(tankWater, water.p, feed);
   }
   const fire = firebox(s.fire, e.steam, s.specs.condenser, dt);
+  const unburnedCoal = Math.max(0, s.fire.coal - fire.burn * dt);
+  const dumpedCoal = ashChuteOpen
+    ? unburnedCoal * -Math.expm1(dt * Math.log1p(-ASH_CHUTE_COAL_FRACTION_PER_SECOND))
+    : 0;
   const stoked = s.specs.automaticStoker
     ? Math.min(
         s.controls.stoker * DESIGN.maxStoker,
@@ -326,7 +332,7 @@ export function step(previous: State, dt = DT): Step {
     specs: { ...s.specs },
     bunker: s.bunker - stoked * dt,
     fire: {
-      coal: s.fire.coal + (stoked - fire.burn) * dt,
+      coal: unburnedCoal - dumpedCoal + stoked * dt,
       energy:
         s.fire.energy + (fire.burn * DESIGN.lhv - radiation - fire.gasHeat - fire.ambient) * dt,
     },
@@ -358,7 +364,8 @@ export function step(previous: State, dt = DT): Step {
   next.altitude = track.altitude;
   validateState(next);
   const finalWater = released.mass > 0 ? boilerWater(next) : interim;
-  const massOut = (fire.burn + vent + blowdown + exhaustMass - recovered) * dt + released.mass;
+  const massOut =
+    (fire.burn + vent + blowdown + exhaustMass - recovered) * dt + released.mass + dumpedCoal;
   const gasExhaustHeat = fire.gasHeat - shGas.heat - primary.heat;
   const energyOut =
     (fire.ambient +
@@ -372,7 +379,8 @@ export function step(previous: State, dt = DT): Step {
       condenserHeat +
       externalExhaust) *
       dt +
-    released.energy;
+    released.energy +
+    dumpedCoal * DESIGN.lhv;
   const massResidual = storedMass(next) - storedMass(s) + massOut;
   const energyResidual = storedEnergy(next) - storedEnergy(s) + energyOut;
   // Main-cycle reference per kg of fresh cylinder steam. It always includes
