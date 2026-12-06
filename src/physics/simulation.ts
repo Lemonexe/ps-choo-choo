@@ -137,6 +137,9 @@ export function validateState(s: State): void {
   }
 }
 
+const MIN_FIREBOX_COAL_KG = 140;
+const MIN_STEAM_PRESSURE_BAR = 7;
+
 function alerts(
   s: State,
   d: Omit<Diagnostics, "alerts">,
@@ -154,8 +157,13 @@ function alerts(
   if (d.steamRate > 1e-5 && saturated)
     add("saturated", "Superheater outlet is still saturated or wet.");
   if (engineWet) add("condensation", "Equilibrium condensation occurs in the cylinder.");
-  if (d.boiler.p < ATM + 2e5)
-    add("pressure", "Low boiler pressure — little starting force available.");
+  if (d.boiler.p < ATM + MIN_STEAM_PRESSURE_BAR * 1e5)
+    add(
+      "pressure",
+      `Low boiler pressure. Build steam pressure to at least ${MIN_STEAM_PRESSURE_BAR} bar.`,
+    );
+  if (s.fire.coal < MIN_FIREBOX_COAL_KG)
+    add("firebox-coal", `Add at least ${MIN_FIREBOX_COAL_KG} kg coal.`);
   if (d.reliefRate > 0) add("relief", "Relief valve open — mass and energy vented.");
   if (d.blowdownRate > 0)
     add("blowdown", "Blowdown open — liquid water draining from the boiler.", "info");

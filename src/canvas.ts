@@ -218,7 +218,8 @@ export function draw(canvas: HTMLCanvasElement, s: State, d: Diagnostics): void 
   box(245, 230, 125, 155, "#faf2e5", "#c6ab82");
   label("FIREBOX", 259, 251);
   text(temp(d.fireT), 259, 275, 23, "#a7753d");
-  text(`${s.fire.coal.toFixed(0)} kg coal`, 259, 295, 11);
+  const coalWarning = d.alerts.some((alert) => alert.id === "firebox-coal") ? " ⚠️" : "";
+  text(`${s.fire.coal.toFixed(0)} kg coal${coalWarning}`, 259, 295, 11);
   text(`${d.burnRate.toFixed(2)} kg/s`, 259, 311, 11);
   text(`${(d.fireDuty * 1e-6).toFixed(1)} MW duty`, 259, 327, 11);
   const lit = d.burnRate > 0.001 || d.fireT > 650;
@@ -270,7 +271,8 @@ export function draw(canvas: HTMLCanvasElement, s: State, d: Diagnostics): void 
     0.8,
   );
   label("BOILER · PRIMARY TUBES", 413, 208);
-  text(`${((d.boiler.p - ATM) / 1e5).toFixed(2)} bar`, 413, 243, 27, colors.ink);
+  const pressureWarning = d.alerts.some((alert) => alert.id === "pressure") ? " ⚠️" : "";
+  text(`${((d.boiler.p - ATM) / 1e5).toFixed(2)} bar${pressureWarning}`, 413, 243, 27, colors.ink);
   text(temp(d.boiler.T), 413, 267, 15, "#577e6f");
   text(
     d.level === null ? "NO PHASE INTERFACE" : `WATER ${(d.level * 100).toFixed(2)}%`,

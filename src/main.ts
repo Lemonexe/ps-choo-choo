@@ -14,7 +14,7 @@ import {
   type Management,
 } from "./physics/simulation.js";
 import { ATM } from "./physics/thermo.js";
-import { DT, type Controls, type Specs } from "./physics/types.js";
+import { DT, type Alert, type Controls, type Specs } from "./physics/types.js";
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -166,18 +166,11 @@ function advance(): void {
 function sync(): void {
   for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const)
     element<HTMLInputElement>(id).value = String(Math.round(state.controls[id] * 100));
-  for (const id of ["throttle", "stoker", "pump", "brake"] as const)
+  for (const id of ["stoker", "pump"] as const)
     setText(`${id}-value`, `${Math.round(state.controls[id] * 100)}%`);
-  const reverse = state.controls.reverser;
-  setText(
-    "reverser-value",
-    reverse === 0
-      ? "Neutral"
-      : `${reverse > 0 ? "Fwd" : "Rev"} ${Math.round(Math.abs(reverse) * 100)}%`,
-  );
   setText(
     "cutoff-label",
-    `Admission cutoff ${(cutoffPercent(reverse) * 100).toFixed(0)}% of stroke`,
+    `Admission cutoff ${(cutoffPercent(state.controls.reverser) * 100).toFixed(0)}% of stroke`,
   );
   element<HTMLInputElement>("sand").checked = state.controls.sand;
   for (const id of ["vent", "blowdown"] as const) {
@@ -211,6 +204,25 @@ function sync(): void {
 function render(): void {
   if (!dirty) return;
   dirty = false;
+  const { throttle, reverser, brake } = state.controls;
+  const driveWarning = (throttle === 0) !== (reverser === 0);
+  const brakeWarning = brake !== 0 && (throttle !== 0 || reverser !== 0);
+  const gearValue =
+    reverser === 0
+      ? "Neutral"
+      : `${reverser > 0 ? "Fwd" : "Rev"} ${Math.round(Math.abs(reverser) * 100)}%`;
+  setText("throttle-value", `${Math.round(throttle * 100)}%${driveWarning ? " ⚠️" : ""}`);
+  setText("reverser-value", `${gearValue}${driveWarning ? " ⚠️" : ""}`);
+  setText("brake-value", `${Math.round(brake * 100)}%${brakeWarning ? " ⚠️" : ""}`);
+  const notes: Alert[] = [...diagnostics.alerts];
+  if (driveWarning)
+    notes.push({
+      id: "drive-controls",
+      text: "Open the throttle and set the running gear forward to move forward.",
+      severity: "warning",
+    });
+  if (brakeWarning)
+    notes.push({ id: "brake", text: "Release the train brake to move.", severity: "warning" });
   setText("track-slope", `${((diagnostics.trackAngle * 180) / Math.PI).toFixed(1)}°`);
   setText("track-distance", `${(state.distance / 1000).toFixed(2)} km`);
   setText("track-altitude", `${state.altitude.toFixed(0)} m`);
@@ -251,13 +263,13 @@ function render(): void {
           ? "Liquid-filled boiler!"
           : "Vapor-only boiler!",
   );
-  const alertKey = diagnostics.alerts.map((a) => a.id).join(",");
+  const alertKey = notes.map((a) => a.id).join(",");
   const alerts = element("alerts");
   if (alerts.dataset.key !== alertKey) {
     alerts.dataset.key = alertKey;
     alerts.replaceChildren();
-    for (const a of diagnostics.alerts.length
-      ? diagnostics.alerts
+    for (const a of notes.length
+      ? notes
       : [{ id: "clear", text: "No operating alerts.", severity: "info" }]) {
       const item = document.createElement("div");
       item.className = `alert ${a.severity}`;
@@ -266,10 +278,7 @@ function render(): void {
       alerts.append(item);
     }
   }
-  setText(
-    "alert-count",
-    diagnostics.alerts.length ? `${diagnostics.alerts.length} ACTIVE` : "ALL CLEAR",
-  );
+  setText("alert-count", notes.length ? `${notes.length} ACTIVE` : "ALL CLEAR");
   if (!element("panel-cab").hidden) draw(canvas, state, diagnostics);
 }
 

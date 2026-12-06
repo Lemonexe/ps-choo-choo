@@ -33,8 +33,17 @@ try {
   await page.addInitScript(() => {
     const clear = CanvasRenderingContext2D.prototype.clearRect;
     const ellipse = CanvasRenderingContext2D.prototype.ellipse;
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+      if (this.canvas.id === "schematic" && /kg coal| bar/.test(text))
+        window.renderedReadouts.push(text);
+      return fillText.call(this, text, ...args);
+    };
     CanvasRenderingContext2D.prototype.clearRect = function (...args) {
-      if (this.canvas.id === "schematic") window.renderedPlumes = { chimney: false, relief: false };
+      if (this.canvas.id === "schematic") {
+        window.renderedPlumes = { chimney: false, relief: false };
+        window.renderedReadouts = [];
+      }
       return clear.apply(this, args);
     };
     CanvasRenderingContext2D.prototype.ellipse = function (x, y, ...args) {
@@ -98,6 +107,18 @@ try {
   assert.equal(await page.locator("#run").getAttribute("aria-label"), "Resume simulation");
   assert.equal(await page.locator("#run span").textContent(), "▶");
   assert.equal(await page.locator("#run-state").count(), 0);
+  const note = (id) => page.locator(`[data-alert="${id}"]`);
+  assert.equal(await note("firebox-coal").textContent(), "Add at least 150 kg coal.");
+  assert.equal(await note("pressure").count(), 1);
+  assert.match(await note("pressure").textContent(), /8 bar/);
+  assert.match(await note("drive-controls").textContent(), /running gear forward/);
+  assert.match(await note("brake").textContent(), /Release the train brake/);
+  for (const id of ["throttle", "reverser", "brake"])
+    assert.match(await page.locator(`#${id}-value`).textContent(), /⚠️/);
+  assert.equal(await page.locator("#firebox-coal-value, #steam-pressure-value").count(), 0);
+  const readouts = await page.evaluate(() => window.renderedReadouts);
+  assert.ok(readouts.includes("0 kg coal ⚠️"));
+  assert.ok(readouts.some((value) => value.endsWith(" bar ⚠️")));
   await page.getByRole("tab", { name: "📈 Management", exact: true }).click();
   await page.locator("[data-manage=fire]").click();
   await page.locator("[data-manage=boiler]").click();
@@ -115,7 +136,12 @@ try {
       el.dispatchEvent(new Event("input", { bubbles: true }));
     }, value);
   await slider("throttle", 25);
+  await note("drive-controls").waitFor({ state: "detached" });
+  assert.equal(await note("firebox-coal").count(), 0);
+  assert.ok((await page.evaluate(() => window.renderedReadouts)).includes("200 kg coal"));
+  assert.match(await note("brake").textContent(), /Release the train brake/);
   await slider("brake", 0);
+  await note("brake").waitFor({ state: "detached" });
   await slider("stoker", 40);
   await page.locator("#run").click();
   await page.waitForFunction(() => document.getElementById("clock").textContent !== "🕒 00:00");
