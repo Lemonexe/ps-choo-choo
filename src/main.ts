@@ -1,7 +1,7 @@
 import { LocomotiveAudio } from "./audio.js";
 import { DEFAULT_SOUND, SOUND_STORAGE_KEY, soundPlan, soundPreferences } from "./sound-model.js";
 import { draw } from "./canvas.js";
-import { decode, encode, loadSnapshot, STORAGE_KEY } from "./persistence.js";
+import { encode, readSave, STORAGE_KEY } from "./persistence.js";
 import { cutoffPercent } from "./physics/cylinder.js";
 import {
   addCoal,
@@ -26,6 +26,7 @@ let state = initialState(),
   running = false,
   dirty = true;
 let playbackSpeed = 1;
+let efficiencyTipDismissed = false;
 let lastSave = 0,
   toastTimer = 0;
 const canvas = element<HTMLCanvasElement>("schematic");
@@ -124,7 +125,7 @@ function toast(message: string): void {
 }
 function save(): void {
   try {
-    localStorage.setItem(STORAGE_KEY, encode(state));
+    localStorage.setItem(STORAGE_KEY, encode(state, false, efficiencyTipDismissed));
     setText("save-status", "Your data: Saved on this device");
   } catch {
     setText("save-status", "Your data: Storage unavailable · session only");
@@ -205,6 +206,8 @@ function render(): void {
   if (!dirty) return;
   dirty = false;
   const { throttle, reverser, brake } = state.controls;
+  element("efficiency-tip").hidden =
+    efficiencyTipDismissed || throttle === 0 || throttle >= Math.abs(reverser);
   const driveWarning = (throttle === 0) !== (reverser === 0);
   const brakeWarning = brake !== 0 && (throttle !== 0 || reverser !== 0);
   const gearValue =
@@ -310,6 +313,12 @@ tabs.forEach((button, i) => {
   });
 });
 
+element("dismiss-efficiency-tip").addEventListener("click", () => {
+  efficiencyTipDismissed = true;
+  element("efficiency-tip").hidden = true;
+  element("throttle").focus();
+  save();
+});
 for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const) {
   element<HTMLInputElement>(id).addEventListener("input", () => {
     const value = Number(element<HTMLInputElement>(id).value) / 100;
@@ -501,7 +510,9 @@ element("error-close").addEventListener("click", () =>
   element<HTMLDialogElement>("error-modal").close(),
 );
 element("save-snapshot").addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([encode(state, true)], { type: "application/json" }));
+  const url = URL.createObjectURL(
+    new Blob([encode(state, true, efficiencyTipDismissed)], { type: "application/json" }),
+  );
   const link = document.createElement("a");
   link.href = url;
   link.download = "ps-choo-choo-snapshot.json";
@@ -524,9 +535,10 @@ snapshotFile.addEventListener("change", async () => {
   loadButton.disabled = true;
   snapshotFile.disabled = true;
   try {
-    const loaded = loadSnapshot(await file.text());
-    const loadedDiagnostics = inspect(loaded);
-    state = loaded;
+    const loaded = readSave(await file.text(), true);
+    const loadedDiagnostics = inspect(loaded.state);
+    state = loaded.state;
+    efficiencyTipDismissed ||= loaded.efficiencyTipDismissed;
     diagnostics = loadedDiagnostics;
     setPlaybackSpeed(1);
     setRunning(false);
@@ -567,7 +579,9 @@ element("reset-confirm").addEventListener("click", () => {
 try {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw) {
-    state = decode(raw);
+    const loaded = readSave(raw);
+    state = loaded.state;
+    efficiencyTipDismissed = loaded.efficiencyTipDismissed;
     diagnostics = inspect(state);
     tab(element<HTMLButtonElement>("tab-cab"));
     setText("save-status", "Your data: Restored from saved · paused");

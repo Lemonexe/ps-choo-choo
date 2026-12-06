@@ -20,19 +20,24 @@ function sameShape(value: unknown, example: unknown): boolean {
   );
 }
 
-export function encode(state: State, pretty = false): string {
+export function encode(state: State, pretty = false, efficiencyTipDismissed = false): string {
   validateState(state);
   // A held button must not remain pressed after reload or losing focus.
   return JSON.stringify(
     {
       version: VERSION,
       state: { ...state, controls: { ...state.controls, vent: false, blowdown: false } },
+      ...(efficiencyTipDismissed ? { efficiencyTipDismissed } : {}),
     },
     null,
     pretty ? 2 : undefined,
   );
 }
-function parseSnapshot(raw: string): { version: 1 | 2 | 3; state: unknown } {
+function parseSnapshot(raw: string): {
+  version: 1 | 2 | 3;
+  state: unknown;
+  efficiencyTipDismissed: boolean;
+} {
   const data: unknown = JSON.parse(raw);
   if (
     !data ||
@@ -42,7 +47,14 @@ function parseSnapshot(raw: string): { version: 1 | 2 | 3; state: unknown } {
     !("state" in data)
   )
     throw new Error("Saved state uses an unsupported format.");
-  return { version: data.version, state: data.state };
+  if ("efficiencyTipDismissed" in data && typeof data.efficiencyTipDismissed !== "boolean")
+    throw new Error("Saved efficiency tip preference is invalid.");
+  return {
+    version: data.version,
+    state: data.state,
+    efficiencyTipDismissed:
+      "efficiencyTipDismissed" in data && data.efficiencyTipDismissed === true,
+  };
 }
 
 function restore(candidate: unknown): State {
@@ -81,7 +93,7 @@ function migrate(data: ReturnType<typeof parseSnapshot>, partial = false): unkno
 }
 
 export function decode(raw: string): State {
-  return restore(migrate(parseSnapshot(raw)));
+  return readSave(raw).state;
 }
 
 /** Backfill only absent fields. Present false/zero values survive; invalid
@@ -108,7 +120,19 @@ function backfill(defaults: unknown, saved: unknown): unknown {
 
 /** File imports may omit state fields; automatic local restore remains strict. */
 export function loadSnapshot(raw: string): State {
+  return readSave(raw, true).state;
+}
+
+export function readSave(
+  raw: string,
+  partial = false,
+): {
+  state: State;
+  efficiencyTipDismissed: boolean;
+} {
   const data = parseSnapshot(raw);
+  const { efficiencyTipDismissed } = data;
+  if (!partial) return { state: restore(migrate(data)), efficiencyTipDismissed };
   const merged = backfill(initialState(), migrate(data, true)) as State;
   // A file may specify just a seed/mode; regenerate omitted disposable blocks
   // and derived altitude. Strict automatic restore still checks the full state.
@@ -119,5 +143,5 @@ export function loadSnapshot(raw: string): State {
     if (!Object.hasOwn(supplied, "altitude"))
       merged.altitude = terrainAt(merged.terrain, merged.distance).altitude;
   }
-  return restore(merged);
+  return { state: restore(merged), efficiencyTipDismissed };
 }

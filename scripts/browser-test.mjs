@@ -108,9 +108,9 @@ try {
   assert.equal(await page.locator("#run span").textContent(), "▶");
   assert.equal(await page.locator("#run-state").count(), 0);
   const note = (id) => page.locator(`[data-alert="${id}"]`);
-  assert.equal(await note("firebox-coal").textContent(), "Add at least 150 kg coal.");
+  assert.equal(await note("firebox-coal").textContent(), "Add at least 140 kg coal.");
   assert.equal(await note("pressure").count(), 1);
-  assert.match(await note("pressure").textContent(), /8 bar/);
+  assert.match(await note("pressure").textContent(), /7 bar/);
   assert.match(await note("drive-controls").textContent(), /running gear forward/);
   assert.match(await note("brake").textContent(), /Release the train brake/);
   for (const id of ["throttle", "reverser", "brake"])
@@ -135,7 +135,21 @@ try {
       el.value = String(v);
       el.dispatchEvent(new Event("input", { bubbles: true }));
     }, value);
+  const efficiencyTip = page.locator("#efficiency-tip");
+  assert.equal(await efficiencyTip.isVisible(), false);
+  await slider("throttle", 60);
+  await page.waitForFunction(() => document.getElementById("throttle-value").textContent === "60%");
+  assert.equal(await efficiencyTip.isVisible(), false);
+  await slider("reverser", -80);
+  await efficiencyTip.waitFor();
+  await slider("reverser", 0);
+  await efficiencyTip.waitFor({ state: "hidden" });
+  await slider("reverser", 60);
   await slider("throttle", 25);
+  await efficiencyTip.waitFor();
+  assert.match(await efficiencyTip.textContent(), /full throttle/);
+  await efficiencyTip.getByRole("button", { name: "Dismiss" }).click();
+  assert.equal(await efficiencyTip.isVisible(), false);
   await note("drive-controls").waitFor({ state: "detached" });
   assert.equal(await note("firebox-coal").count(), 0);
   assert.ok((await page.evaluate(() => window.renderedReadouts)).includes("200 kg coal"));
@@ -179,6 +193,7 @@ try {
   );
   assert.ok(saved.state.time > 0);
   assert.equal(saved.state.specs.condenser, true);
+  assert.equal(saved.efficiencyTipDismissed, true);
   assert.equal(await page.locator("#canvas-paused").isVisible(), true);
   await page.screenshot({ path: "/tmp/ps-choo-choo-desktop.png", fullPage: true });
   await page.reload();
@@ -187,6 +202,8 @@ try {
   assert.equal(await page.locator("#tab-cab").getAttribute("aria-selected"), "true");
   assert.equal(await page.locator("#run").getAttribute("aria-pressed"), "false");
   assert.equal(await page.locator("#throttle").inputValue(), "25");
+  assert.equal(await page.locator("#reverser").inputValue(), "60");
+  assert.equal(await efficiencyTip.isVisible(), false);
   assert.equal(await page.locator("#automatic-firing").isVisible(), true);
   await page.locator("#run").click();
   await page.evaluate(() => {

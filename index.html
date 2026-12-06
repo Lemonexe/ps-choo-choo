@@ -231,6 +231,13 @@
             <div class="card-heading">
               <h2>Driver’s controls</h2>
             </div>
+            <div class="alert info efficiency-tip" id="efficiency-tip" hidden>
+              <span role="status"
+                >For best efficiency, run at full throttle and reduce the running gear setting to
+                shorten cutoff.</span
+              >
+              <button class="button" type="button" id="dismiss-efficiency-tip">Dismiss</button>
+            </div>
             <div class="control">
               <label for="throttle">Throttle <output id="throttle-value">0%</output> </label>
               <input id="throttle" type="range" min="0" max="100" value="0" />
