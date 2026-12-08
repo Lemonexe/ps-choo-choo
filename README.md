@@ -4,6 +4,8 @@ A frontend-only steam locomotive simulator inspired by **DRG Class 01 / 01 118**
 Vanilla controls and canvas; pure TypeScript physics; IF97 water properties;
 native browser ESM. No UI framework, bundler, application backend, or state history.
 
+[Click here for live application](https://ps-choo-choo.vercel.app/)
+
 ## Run
 
 Requires Node.js 24+ and npm.
