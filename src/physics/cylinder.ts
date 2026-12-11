@@ -8,6 +8,10 @@ const clearanceVolume = swept * DESIGN.clearance;
 const maximumVolume = swept + clearanceVolume;
 const cyclesPerMetre = (2 * DESIGN.cylinders) / (Math.PI * DESIGN.wheelDiameter);
 
+export function adhesionLimit(sand: boolean): number {
+  return (sand ? 0.3 : 0.19) * DESIGN.adhesiveMass * 9.80665;
+}
+
 /** Periodic ideal cylinder: residual entropy is unchanged by expansion/blowdown.
  * Solve admission mixing energy so residual inventory repeats each cycle. */
 export function cylinder(inlet: Water, cutoff: number): Cycle {

@@ -498,6 +498,24 @@ input[type="range"]::-moz-range-thumb {
 .switch-line input:checked:after {
   left: 15px;
 }
+.autopilot-control {
+  margin: 0 20px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ecece3;
+}
+.autopilot-control small {
+  display: block;
+  margin-top: 5px;
+  font-size: 9px;
+  color: var(--muted);
+}
+.autopilot-control [hidden] {
+  display: none;
+}
+.autopilot-control input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
 .alerts-card {
   margin-top: 12px;
 }

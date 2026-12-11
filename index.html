@@ -139,6 +139,24 @@
             </p>
           </details>
           <details>
+            <summary>How does Autopilot work?</summary>
+            <p>
+              Enable the automatic coal stoker, release the brake, and get the locomotive moving
+              forward before engaging Autopilot. Its proportional–integral (PI) controller targets
+              the captured speed, boiler pressure, and water level. It adjusts throttle and running
+              gear for pull, the feedwater pump for water level, and the stoker for firebed mass.
+              The boiler pressure target stays below the relief setting. The locomotive may slow on
+              a climb or gain speed while coasting downhill.
+            </p>
+            <p>
+              You can request more pull with throttle and running gear, or ask for more feedwater or
+              coal. The readouts show the applied settings, and Autopilot keeps its targets during
+              an override. Applying the brake, stopping, reversing, or switching to manual firing
+              turns Autopilot off. The sliders then control the locomotive directly. Engage it again
+              to capture new targets.
+            </p>
+          </details>
+          <details>
             <summary>How is the efficiency calculated?</summary>
             <p>
               The Driving cab shows an estimated <i>thermal</i> efficiency for the main steam cycle,
@@ -230,6 +248,23 @@
           <aside class="controls-card">
             <div class="card-heading">
               <h2>Driver’s controls</h2>
+            </div>
+            <div class="autopilot-control">
+              <label class="switch-line" id="autopilot-switch" for="autopilot">
+                <span>Autopilot</span>
+                <input
+                  id="autopilot"
+                  type="checkbox"
+                  role="switch"
+                  aria-describedby="autopilot-status autopilot-override"
+                  disabled
+                />
+              </label>
+              <small id="autopilot-status" role="status" hidden></small>
+              <small id="autopilot-override" hidden>
+                Sliders request manual overrides. Readouts show applied settings.
+              </small>
+              <small id="autopilot-limit" role="status" hidden></small>
             </div>
             <div class="alert info efficiency-tip" id="efficiency-tip" hidden>
               <span role="status"

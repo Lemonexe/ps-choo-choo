@@ -1,0 +1,292 @@
+import { adhesionLimit, engine, engineContext } from "./cylinder.js";
+import { temperature } from "./heat.js";
+import { bisect, clamp, maximize } from "./math.js";
+import { resistance } from "./motion.js";
+import { ATM, vaporTakeoff } from "./thermo.js";
+import { DESIGN, type Controls, type Diagnostics, type State } from "./types.js";
+
+type Drive = Pick<Controls, "throttle" | "reverser">;
+type Commands = Pick<Controls, keyof Drive | "pump" | "stoker">;
+type ForceAt = (drive: Drive) => number;
+
+export interface Autopilot {
+  targets: { speed: number; pressure: number; level: number };
+  integrals: { speed: number; pressure: number; level: number; coal: number };
+  automatic: Commands;
+  elapsed: number;
+  limit: string;
+}
+
+// Evaluate the actuator map at a slower cadence than the thermodynamic model.
+const CONTROL_PERIOD = 0.25;
+const MIN_FORWARD_GEAR = 0.01;
+const COAST: Drive = { throttle: 0, reverser: 0 };
+const SPEED_KP = 48_000; // N/(m/s)
+const SPEED_KI = 2_500;
+const PRESSURE_KP = 32; // kg/bar
+const COAL_KP = 0.018; // fraction of stoker capacity per kg
+
+function pressureCeiling(state: State): number {
+  const relief = state.specs.reliefPressure;
+  return relief - Math.min(25_000, (relief - ATM) * 0.05);
+}
+
+export function autopilotBlockReason(state: State, d: Diagnostics, pilot?: Autopilot): string {
+  if (!state.specs.automaticStoker) return "Enable Automatic coal stoker in Specifications.";
+  if (state.controls.brake > 0) return "Release the train brake.";
+  if (state.speed < 0 || state.controls.reverser < 0) return "Autopilot is unavailable in reverse.";
+  if (state.speed === 0) return "Get the locomotive moving forward.";
+  if (d.level === null || d.level <= 0 || d.level >= 1)
+    return "Autopilot requires a boiler water level between empty and full.";
+  if (pilot && pilot.targets.pressure > pressureCeiling(state))
+    return "The relief setting is too low for the captured pressure target.";
+  return "";
+}
+
+function driveForce(state: State, d: Diagnostics, dt: number): ForceAt {
+  const { speed, superheaterEnergy } = state;
+  const adhesion = adhesionLimit(state.controls.sand);
+  const context = engineContext(
+    vaporTakeoff(d.boiler),
+    temperature(superheaterEnergy, DESIGN.superheaterCapacity),
+    superheaterEnergy,
+    1,
+    MIN_FORWARD_GEAR,
+    dt,
+  );
+  return ({ throttle, reverser }) => {
+    if (throttle === 0 || reverser <= 0) return 0;
+    return Math.min(adhesion, engine({ ...context, throttle, reverser }, speed).force);
+  };
+}
+
+function pullFeedforward(state: State, d: Diagnostics): number {
+  const grade = d.trainMass * 9.80665 * Math.sin(d.trackAngle);
+  return clamp(resistance(state.speed, state.specs) + grade, 0, adhesionLimit(state.controls.sand));
+}
+
+/** Find the increasing branch of full-throttle effort and refine its first peak. */
+function driveRange(forceAt: ForceAt, adhesion: number, fullThrottleDemand: number) {
+  const fullThrottle = (reverser: number): number => forceAt({ throttle: 1, reverser });
+  const points = [{ gear: MIN_FORWARD_GEAR, force: fullThrottle(MIN_FORWARD_GEAR) }];
+  for (let i = 1; i <= 10; i++) {
+    const previous = points[points.length - 1]!;
+    if (previous.force >= adhesion || previous.force >= fullThrottleDemand) break;
+    const gear = i / 10;
+    const force = fullThrottle(gear);
+    if (force < previous.force) {
+      const lo = points[points.length - 2]?.gear ?? previous.gear;
+      const peak = maximize(fullThrottle, lo, gear, 0.005);
+      if (peak.value > previous.force) {
+        points.pop();
+        points.push({ gear: peak.x, force: peak.value });
+      }
+      break;
+    }
+    points.push({ gear, force });
+  }
+  return points;
+}
+
+function allocateDrive(
+  forceAt: ForceAt,
+  range: ReturnType<typeof driveRange>,
+  demand: number,
+): Drive {
+  if (demand <= 0) return COAST;
+  const first = range[0]!;
+  if (demand <= first.force) {
+    const throttle = bisect(
+      (throttle) => forceAt({ throttle, reverser: first.gear }) - demand,
+      0,
+      1,
+      0.001,
+      1,
+    );
+    return throttle === 0 ? COAST : { throttle, reverser: first.gear };
+  }
+  const index = range.findIndex(({ force }) => force >= demand);
+  const hi = range[index]!;
+  const lo = range[index - 1]!;
+  const reverser = bisect(
+    (reverser) => forceAt({ throttle: 1, reverser }) - demand,
+    lo.gear,
+    hi.gear,
+    0.001,
+    1,
+  );
+  return { throttle: 1, reverser };
+}
+
+/** Keep the bias bounded and integrate only towards an attainable output. */
+function integrate(
+  output: number,
+  integral: number,
+  change: number,
+  upper: number,
+  bound: number,
+  lower = 0,
+): number {
+  const available = change > 0 ? Math.max(0, upper - output) : Math.min(0, lower - output);
+  const increment = change > 0 ? Math.min(change, available) : Math.max(change, available);
+  return clamp(integral + increment, -bound, bound);
+}
+
+export function engageAutopilot(state: State, d: Diagnostics, dt: number): Autopilot | null {
+  if (autopilotBlockReason(state, d) || d.level === null) return null;
+  const { throttle, reverser, pump, stoker } = state.controls;
+  const pressure = Math.min(d.boiler.p, pressureCeiling(state));
+  const coal = Math.min(state.fire.coal, DESIGN.activeFireCoal);
+  return {
+    targets: { speed: state.speed, pressure, level: d.level },
+    automatic: { throttle, reverser, pump, stoker },
+    integrals: {
+      speed: driveForce(state, d, dt)({ throttle, reverser }) - pullFeedforward(state, d),
+      pressure: Math.min(
+        DESIGN.activeFireCoal,
+        coal - (PRESSURE_KP * (pressure - d.boiler.p)) / 1e5,
+      ),
+      level: pump - Math.min(1, d.boilerOutflowRate / DESIGN.maxFeed),
+      coal: stoker - d.burnRate / DESIGN.maxStoker,
+    },
+    elapsed: 0,
+    limit: "",
+  };
+}
+
+export function updateAutopilot(
+  pilot: Autopilot,
+  state: State,
+  d: Diagnostics,
+  dt: number,
+): Autopilot {
+  const elapsed = pilot.elapsed + dt;
+  if (elapsed < CONTROL_PERIOD || d.level === null) return { ...pilot, elapsed };
+
+  const { targets, integrals } = pilot;
+  const manual = state.controls;
+  const pressureError = (targets.pressure - d.boiler.p) / 1e5;
+  const pressureGauge = (d.boiler.p - ATM) / 1e5;
+  const levelError = targets.level - d.level;
+  const speedError = targets.speed - state.speed;
+  const adhesion = adhesionLimit(manual.sand);
+  const pull = pullFeedforward(state, d) + SPEED_KP * speedError + integrals.speed;
+  const pullDelta = SPEED_KI * speedError * elapsed;
+  const derate = Math.min(
+    clamp((pressureGauge - 2) / 5),
+    clamp((d.level - DESIGN.tubeLevel) / 0.12),
+  );
+  const forceAt = driveForce(state, d, dt);
+  const range = driveRange(
+    forceAt,
+    adhesion,
+    derate > 0 ? (pull + Math.max(0, pullDelta)) / derate : 0,
+  );
+  const availablePull = range[range.length - 1]!.force;
+  const maxPull = Math.min(availablePull, adhesion * 0.995) * derate;
+  const speed = integrate(
+    pull,
+    integrals.speed,
+    pullDelta,
+    maxPull,
+    adhesionLimit(true),
+    forceAt(manual),
+  );
+
+  const steamAvailable =
+    pressureGauge > (0.02 * ATM) / 1e5 && vaporTakeoff(d.boiler).phase !== "liquid";
+  const pumpCapacity = steamAvailable ? Math.min(1, state.tank.mass / (DESIGN.maxFeed * dt)) : 0;
+  const feedforward = Math.min(1, d.boilerOutflowRate / DESIGN.maxFeed);
+  const feed = feedforward + 22 * levelError + integrals.level;
+  const level = integrate(
+    feed,
+    integrals.level,
+    0.032 * levelError * elapsed,
+    pumpCapacity,
+    1,
+    manual.pump,
+  );
+
+  const fireLit = d.fireT > DESIGN.ignition;
+  const reliefMargin = state.specs.reliefPressure - pressureCeiling(state);
+  const nearRelief =
+    d.reliefRate > 0 || d.boiler.p >= state.specs.reliefPressure - 0.25 * reliefMargin;
+  const stokerCapacity =
+    fireLit && !nearRelief
+      ? clamp(
+          Math.min(state.bunker, DESIGN.maxFireCoal - state.fire.coal) / (DESIGN.maxStoker * dt),
+        )
+      : 0;
+  const bed = PRESSURE_KP * pressureError + integrals.pressure;
+  const coalError = clamp(bed, 0, DESIGN.activeFireCoal) - state.fire.coal;
+  const stoke = d.burnRate / DESIGN.maxStoker + COAL_KP * coalError + integrals.coal;
+  const coal = integrate(
+    stoke,
+    integrals.coal,
+    0.00045 * coalError * elapsed,
+    stokerCapacity,
+    1,
+    manual.stoker,
+  );
+  const stoker = clamp(stoke + coal - integrals.coal, 0, stokerCapacity);
+  // The outer loop also sees limits on increasing the bed and manual firing overrides.
+  const pressure = integrate(
+    bed,
+    integrals.pressure,
+    0.42 * pressureError * elapsed,
+    fireLit && !nearRelief && state.bunker > 0 ? DESIGN.activeFireCoal : 0,
+    DESIGN.activeFireCoal,
+    manual.stoker > stoker ? DESIGN.activeFireCoal : 0,
+  );
+
+  let limit = "";
+  if (!fireLit) limit = "The fire is below ignition temperature.";
+  else if (nearRelief) limit = "Automatic firing is paused near the relief setting.";
+  else if (state.bunker === 0) limit = "The coal bunker is empty.";
+  else if (state.tank.mass === 0) limit = "The water tender is empty.";
+  else if (derate < 1 && pull > maxPull)
+    limit = "Boiler pressure or water level is limiting automatic pull.";
+  else if (d.boilerOutflowRate > DESIGN.maxFeed)
+    limit = "Boiler outflow exceeds feedwater capacity.";
+  else if (speedError < -0.15 && pull <= 0) limit = "Coasting above the target speed.";
+  else if (speedError > 0.15 && pull >= maxPull)
+    limit = "Available pull is below the speed controller’s demand.";
+  else if (pressureError > 0.25 && bed >= DESIGN.activeFireCoal)
+    limit = "The fire is at its output limit.";
+  else if (pressureError < -0.25 && stoker === 0 && coalError < 0)
+    limit = "The fire is burning down to reduce boiler pressure.";
+
+  return {
+    targets,
+    integrals: { speed, pressure, level, coal },
+    automatic: {
+      ...allocateDrive(forceAt, range, clamp(pull + speed - integrals.speed, 0, maxPull)),
+      pump: clamp(feed + level - integrals.level, 0, pumpCapacity),
+      stoker,
+    },
+    elapsed: 0,
+    limit,
+  };
+}
+
+export function autopilotControls(
+  pilot: Autopilot,
+  state: State,
+  d: Diagnostics,
+  dt: number,
+): Controls {
+  const manual = state.controls;
+  const auto = pilot.automatic;
+  let drive: Drive = auto;
+  if (manual.throttle > 0 && manual.reverser > 0) {
+    const forceAt = driveForce(state, d, dt);
+    if (forceAt(manual) > forceAt(auto)) drive = manual;
+  }
+  return {
+    ...manual,
+    throttle: drive.throttle,
+    reverser: drive.reverser,
+    pump: Math.max(manual.pump, auto.pump),
+    stoker: Math.max(manual.stoker, auto.stoker),
+  };
+}

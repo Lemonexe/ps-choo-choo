@@ -69,7 +69,7 @@ export function firebox(
 } {
   const T = temperature(state.energy, DESIGN.fireCapacity);
   const draft = clamp(0.22 + (condenser ? 0 : 0.13 * exhaustRate), 0.22, 1);
-  const bed = smoothstep(state.coal / 160);
+  const bed = smoothstep(state.coal / DESIGN.activeFireCoal);
   const ignition = smoothstep((T - DESIGN.ignition) / 200);
   const burn = Math.min(state.coal / dt, DESIGN.maxBurn * draft * bed * ignition);
   const gasMass = 0.25 + burn * 17;

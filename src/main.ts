@@ -2,6 +2,13 @@ import { LocomotiveAudio } from "./audio.js";
 import { DEFAULT_SOUND, SOUND_STORAGE_KEY, soundPlan, soundPreferences } from "./sound-model.js";
 import { draw } from "./canvas.js";
 import { encode, readSave, STORAGE_KEY } from "./persistence.js";
+import {
+  autopilotBlockReason,
+  autopilotControls,
+  engageAutopilot,
+  updateAutopilot,
+  type Autopilot,
+} from "./physics/autopilot.js";
 import { cutoffPercent } from "./physics/cylinder.js";
 import {
   addCoal,
@@ -27,6 +34,8 @@ let state = initialState(),
   dirty = true;
 let playbackSpeed = 1;
 let ashChuteOpen = false;
+let autopilot: Autopilot | null = null;
+let appliedControls: Controls | null = null;
 let efficiencyTipDismissed = false;
 let lastSave = 0,
   toastTimer = 0;
@@ -50,7 +59,7 @@ function soundStatus(message: string, retry: boolean): void {
 const audio = new LocomotiveAudio(soundStatus);
 function updateSound(): void {
   audio.update(
-    soundPlan(state, diagnostics, playbackSpeed, running, document.hidden, whistleHeld, sound),
+    soundPlan(cabState(), diagnostics, playbackSpeed, running, document.hidden, whistleHeld, sound),
   );
 }
 function holdWhistle(held: boolean): void {
@@ -154,26 +163,63 @@ function report(error: unknown): void {
   const modal = element<HTMLDialogElement>("error-modal");
   if (!modal.open) modal.showModal();
 }
+function cabState(): typeof state {
+  if (!appliedControls) return state;
+  const { throttle, reverser, pump, stoker } = appliedControls;
+  return { ...state, controls: { ...state.controls, throttle, reverser, pump, stoker } };
+}
+function disengageAutopilot(): void {
+  autopilot = null;
+  appliedControls = null;
+}
 function advance(): void {
   try {
-    const next = step(state, DT, { ashChuteOpen }); // Assign only after every next-state check succeeds.
-    state = next.state;
+    const pilot =
+      autopilot && !autopilotBlockReason(state, diagnostics, autopilot)
+        ? updateAutopilot(autopilot, state, diagnostics, DT)
+        : null;
+    const controls = pilot ? autopilotControls(pilot, state, diagnostics, DT) : null;
+    const next = step(controls ? { ...state, controls } : state, DT, { ashChuteOpen });
+    // Physics uses the applied commands. The sliders and snapshots retain manual inputs.
+    state = controls ? { ...next.state, controls: state.controls } : next.state;
     diagnostics = next.diagnostics;
+    if (pilot && !autopilotBlockReason(state, diagnostics, pilot)) {
+      autopilot = pilot;
+      appliedControls = controls;
+    } else disengageAutopilot();
     dirty = true;
   } catch (error) {
+    disengageAutopilot();
     report(error);
   }
 }
 
+function syncAutopilot(): void {
+  const input = element<HTMLInputElement>("autopilot");
+  const reason = autopilotBlockReason(state, diagnostics);
+  input.checked = autopilot !== null;
+  input.disabled = Boolean(reason);
+  const label = element("autopilot-switch");
+  if (label.title !== reason) label.title = reason;
+  const targets = autopilot?.targets;
+  setText(
+    "autopilot-status",
+    targets
+      ? `Targets · ${(targets.speed * 3.6).toFixed(1)} km/h · ${((targets.pressure - ATM) / 1e5).toFixed(2)} bar · ${(targets.level * 100).toFixed(0)}% water`
+      : reason,
+  );
+  element("autopilot-status").hidden = !targets && !reason;
+  setText("autopilot-limit", autopilot?.limit ?? "");
+  element("autopilot-limit").hidden = !autopilot?.limit;
+  element("autopilot-override").hidden = !targets;
+}
+
 function sync(): void {
+  if (autopilot && autopilotBlockReason(state, diagnostics, autopilot)) disengageAutopilot();
+  appliedControls = autopilot ? autopilotControls(autopilot, state, diagnostics, DT) : null;
+  syncAutopilot();
   for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const)
     element<HTMLInputElement>(id).value = String(Math.round(state.controls[id] * 100));
-  for (const id of ["stoker", "pump"] as const)
-    setText(`${id}-value`, `${Math.round(state.controls[id] * 100)}%`);
-  setText(
-    "cutoff-label",
-    `Admission cutoff ${(cutoffPercent(state.controls.reverser) * 100).toFixed(0)}% of stroke`,
-  );
   element<HTMLInputElement>("sand").checked = state.controls.sand;
   for (const id of ["vent", "blowdown"] as const) {
     element(id).classList.toggle("held", state.controls[id]);
@@ -206,7 +252,15 @@ function sync(): void {
 function render(): void {
   if (!dirty) return;
   dirty = false;
-  const { throttle, reverser, brake } = state.controls;
+  const cab = cabState();
+  const { throttle, reverser, brake, pump, stoker } = cab.controls;
+  syncAutopilot();
+  setText("pump-value", `${Math.round(pump * 100)}%`);
+  setText("stoker-value", `${Math.round(stoker * 100)}%`);
+  setText(
+    "cutoff-label",
+    `Admission cutoff ${(cutoffPercent(reverser) * 100).toFixed(0)}% of stroke`,
+  );
   element("efficiency-tip").hidden =
     efficiencyTipDismissed || throttle === 0 || throttle >= Math.abs(reverser);
   const driveWarning = (throttle === 0) !== (reverser === 0);
@@ -218,7 +272,10 @@ function render(): void {
   setText("throttle-value", `${Math.round(throttle * 100)}%${driveWarning ? " ⚠️" : ""}`);
   setText("reverser-value", `${gearValue}${driveWarning ? " ⚠️" : ""}`);
   setText("brake-value", `${Math.round(brake * 100)}%${brakeWarning ? " ⚠️" : ""}`);
-  const notes: Alert[] = [...diagnostics.alerts];
+  const cabDiagnostics = autopilot
+    ? { ...diagnostics, alerts: diagnostics.alerts.filter((a) => a.id !== "firebox-coal") }
+    : diagnostics;
+  const notes: Alert[] = [...cabDiagnostics.alerts];
   if (driveWarning)
     notes.push({
       id: "drive-controls",
@@ -283,7 +340,7 @@ function render(): void {
     }
   }
   setText("alert-count", notes.length ? `${notes.length} ACTIVE` : "ALL CLEAR");
-  if (!element("panel-cab").hidden) draw(canvas, state, diagnostics);
+  if (!element("panel-cab").hidden) draw(canvas, cab, cabDiagnostics);
 }
 
 const tabs = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")];
@@ -320,9 +377,28 @@ element("dismiss-efficiency-tip").addEventListener("click", () => {
   element("throttle").focus();
   save();
 });
+element<HTMLInputElement>("autopilot").addEventListener("change", (event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  if (input.checked && !autopilot) {
+    autopilot = engageAutopilot(state, diagnostics, DT);
+    if (autopilot) {
+      state = {
+        ...state,
+        controls: { ...state.controls, throttle: 0, reverser: 0, pump: 0, stoker: 0 },
+      };
+    }
+  } else if (!input.checked) disengageAutopilot();
+  sync();
+  dirty = true;
+  save();
+});
 for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const) {
   element<HTMLInputElement>(id).addEventListener("input", () => {
     const value = Number(element<HTMLInputElement>(id).value) / 100;
+    if ((id === "brake" && value > 0) || (id === "reverser" && value < 0)) {
+      disengageAutopilot();
+      dirty = true;
+    }
     if (
       id === "reverser" &&
       value !== 0 &&
@@ -344,6 +420,7 @@ element<HTMLInputElement>("sand").addEventListener("change", () => {
     ...state,
     controls: { ...state.controls, sand: element<HTMLInputElement>("sand").checked },
   };
+  if (autopilot) sync();
   dirty = true;
   save();
 });
@@ -539,6 +616,7 @@ snapshotFile.addEventListener("change", async () => {
   try {
     const loaded = readSave(await file.text(), true);
     const loadedDiagnostics = inspect(loaded.state);
+    disengageAutopilot();
     state = loaded.state;
     efficiencyTipDismissed ||= loaded.efficiencyTipDismissed;
     diagnostics = loadedDiagnostics;
@@ -566,6 +644,7 @@ element("reset-cancel").addEventListener("click", () =>
   element<HTMLDialogElement>("reset-modal").close(),
 );
 element("reset-confirm").addEventListener("click", () => {
+  disengageAutopilot();
   setPlaybackSpeed(1);
   state = initialState();
   diagnostics = inspect(state);

@@ -6,7 +6,7 @@ import {
   validateTerrain,
 } from "./terrain.js";
 import { filledBoiler, atPressureVolume, relief } from "./boiler.js";
-import { engineContext, traction } from "./cylinder.js";
+import { adhesionLimit, engineContext, traction } from "./cylinder.js";
 import { hydraulicPump, liquidBlowdown, nozzle } from "./flow.js";
 import { firebox, gasExchanger, temperature, thermalEnergy, waterConductance } from "./heat.js";
 import { finite, SimulationError } from "./math.js";
@@ -210,6 +210,7 @@ export function inspect(s: State): Diagnostics {
     wheelSpeed: Math.abs(s.speed),
     manualVentRate: 0,
     steamRate: 0,
+    boilerOutflowRate: 0,
     burnRate: 0,
     feedRate: 0,
     reliefRate: 0,
@@ -247,8 +248,7 @@ export function step(previous: State, dt = DT, { ashChuteOpen = false } = {}): S
     directionAllowed ? s.controls.reverser : 0,
     dt,
   );
-  const adhesion = (s.controls.sand ? 0.3 : 0.19) * DESIGN.adhesiveMass * 9.80665;
-  const wheels = traction(context, Math.abs(s.speed), adhesion);
+  const wheels = traction(context, Math.abs(s.speed), adhesionLimit(s.controls.sand));
   let e = wheels.engine;
   const tankWater =
     s.tank.mass > 0.001 ? ph(ATM, s.tank.energy / s.tank.mass) : pt(ATM, DESIGN.ambient);
@@ -408,6 +408,7 @@ export function step(previous: State, dt = DT, { ashChuteOpen = false } = {}): S
     wheelSpeed: wheels.wheelSpeed,
     manualVentRate: vent,
     steamRate: e.steam,
+    boilerOutflowRate: e.steam + bleed + vent + blowdown + released.mass / dt,
     burnRate: fire.burn,
     feedRate: feed,
     reliefRate: released.mass / dt,

@@ -14,6 +14,12 @@ import { ATM, pt } from "../dist/physics/thermo.js";
 import { atPressureVolume, filledBoiler } from "../dist/physics/boiler.js";
 import { thermalEnergy } from "../dist/physics/heat.js";
 import { decode, encode } from "../dist/persistence.js";
+import {
+  autopilotBlockReason,
+  autopilotControls,
+  engageAutopilot,
+  updateAutopilot,
+} from "../dist/physics/autopilot.js";
 
 function hot() {
   // Keep the physical reference fixture independent of management click size.
@@ -40,6 +46,48 @@ test("initial warm boiler is atmospheric, filled and unlit", () => {
   assert.ok(Math.abs(d.level - 0.65) < 1e-6);
   assert.equal(s.fire.coal, 0);
   assert.equal(s.controls.brake, 1);
+});
+test("autopilot backs away from the long-cutoff region when more pull is needed", () => {
+  const s = hot();
+  s.speed = 27;
+  s.superheaterEnergy = thermalEnergy(600, DESIGN.superheaterCapacity);
+  s.controls = { ...s.controls, throttle: 1, reverser: 1, brake: 0 };
+  s.specs.automaticStoker = true;
+  const d = inspect(s);
+  let pilot = engageAutopilot(s, d, 0.02);
+  assert.equal(pilot.targets.speed, 27);
+  assert.ok(pilot.targets.pressure < s.specs.reliefPressure);
+  assert.deepEqual(pilot.automatic, { throttle: 1, reverser: 1, pump: 0, stoker: 0 });
+
+  s.speed = 25;
+  const original = step(s).diagnostics.force;
+  s.controls = { ...s.controls, throttle: 0, reverser: 0 };
+  for (let tick = 0; tick < 13; tick++) pilot = updateAutopilot(pilot, s, d, 0.02);
+  const controls = autopilotControls(pilot, s, d, 0.02);
+  const result = step({ ...s, controls });
+  assert.equal(controls.throttle, 1);
+  assert.ok(controls.reverser < 0.65);
+  assert.ok(result.diagnostics.force > original);
+  balances(result);
+});
+test("autopilot retains its targets and avoids winding down against manual overrides", () => {
+  const s = hot();
+  s.speed = 8;
+  s.fire.coal = DESIGN.activeFireCoal;
+  s.controls = { ...s.controls, brake: 0, reverser: 0.15, throttle: 0.3 };
+  s.specs.automaticStoker = true;
+  const d = inspect(s);
+  const engaged = engageAutopilot(s, d, 0.02);
+  let pilot = engaged;
+  s.speed = 10;
+  s.controls = { ...s.controls, throttle: 1, reverser: 0.4, pump: 1, stoker: 1 };
+  const aboveTarget = { ...d, level: d.level + 0.02 };
+  for (let tick = 0; tick < 40; tick++) pilot = updateAutopilot(pilot, s, aboveTarget, 0.02);
+  assert.deepEqual(pilot.targets, engaged.targets);
+  assert.deepEqual(pilot.integrals, engaged.integrals);
+  assert.deepEqual(autopilotControls(pilot, s, aboveTarget, 0.02), s.controls);
+  assert.match(autopilotBlockReason({ ...s, speed: -0.01 }, d), /reverse/);
+  assert.match(autopilotBlockReason({ ...s, speed: 0 }, d), /moving forward/);
 });
 test("the ash chute dumps five percent of an unlit coal bed per simulated second", () => {
   let state = addCoal(initialState());

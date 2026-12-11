@@ -585,12 +585,67 @@ try {
   }
   await starvedPage.close();
 
+  const cruise = manage(initialState(), "fire").state;
+  cruise.boiler = filledBoiler(13e5);
+  cruise.speed = 8;
+  cruise.controls = { ...cruise.controls, brake: 0, throttle: 0.3, reverser: 0.15, pump: 0.25 };
+  const pilotPage = await browser.newPage();
+  pilotPage.on("pageerror", (error) => errors.push(error.message));
+  await pilotPage.addInitScript((raw) => {
+    if (!localStorage.getItem("ps-choo-choo.snapshot"))
+      localStorage.setItem("ps-choo-choo.snapshot", raw);
+  }, encode(cruise));
+  await pilotPage.goto(base);
+  const pilot = pilotPage.getByRole("switch", { name: "Autopilot" });
+  const pilotStatus = pilotPage.locator("#autopilot-status");
+  await expect(pilot).toBeDisabled();
+  await expect(pilotPage.locator("#autopilot-switch")).toHaveAttribute("title", /coal stoker/);
+  await pilotPage.locator("#tab-specs").click();
+  await pilotPage.locator("#automaticStoker").check();
+  await pilotPage.locator("#tab-cab").click();
+  await pilot.check();
+  await expect(pilotStatus).toContainText("28.8 km/h");
+  await expect(pilotPage.locator("#throttle")).toHaveValue("0");
+  await expect(pilotPage.locator("#throttle-value")).toHaveText("30%");
+  await pilotPage.locator("#throttle").fill("100");
+  await expect(pilotPage.locator("#throttle-value")).toHaveText("30%");
+  await pilotPage.locator("#reverser").fill("40");
+  await expect(pilotPage.locator("#throttle-value")).toHaveText("100%");
+  await expect(pilotPage.locator("#reverser-value")).toHaveText("Fwd 40%");
+  await pilotPage.locator("#throttle").fill("0");
+  await pilotPage.locator("#reverser").fill("0");
+  await pilotPage.locator("#pump").fill("80");
+  await expect(pilotPage.locator("#pump-value")).toHaveText("80%");
+  await pilotPage.locator("#pump").fill("0");
+  await expect(pilotPage.locator("#pump-value")).toHaveText("25%");
+  await pilotPage.locator("#run").click();
+  await expect(pilotPage.locator("#clock")).not.toHaveText("🕒 00:00");
+  await expect(pilotStatus).toContainText("28.8 km/h");
+  await pilotPage.locator("#brake").fill("20");
+  await expect(pilot).not.toBeChecked();
+  await expect(pilot).toBeDisabled();
+  await expect(pilotStatus).toHaveText("Release the train brake.");
+  await expect(pilotPage.locator("#throttle-value")).toHaveText("0%");
+  await pilotPage.locator("#run").click();
+  await pilotPage.locator("#brake").fill("0");
+  await pilot.check();
+  await pilotPage.locator("#reverser").fill("-10");
+  await expect(pilot).not.toBeChecked();
+  await expect(pilotPage.locator("#reverser")).toHaveValue("0");
+  await pilot.check();
+  await pilotPage.locator("#tab-specs").click();
+  await pilotPage.locator("#automaticStoker").uncheck();
+  await pilotPage.locator("#tab-cab").click();
+  await expect(pilot).not.toBeChecked();
+  await expect(pilot).toBeDisabled();
+  await pilotPage.close();
+
   await testTerrain(browser, base);
   await testAudio(browser, base);
   assert.deepEqual(errors, []);
   assert.deepEqual(missing, []);
   console.log(
-    "Browser smoke passed: native ESM, playback speeds and toggle states, management, controls, hold-to-vent, liquid blowdown and overfill recovery, held-valve release, legacy-save migration, configuration locks, persistence, hidden pause, reset, mobile layout, accelerated critical-error rollback, corrupt storage.",
+    "Browser smoke passed: native ESM, playback speeds and toggle states, management, controls, autopilot handoff and interlocks, hold-to-vent, liquid blowdown and overfill recovery, held-valve release, legacy-save migration, configuration locks, persistence, hidden pause, reset, mobile layout, accelerated critical-error rollback, corrupt storage.",
   );
   console.log("Screenshots: /tmp/ps-choo-choo-desktop.png and /tmp/ps-choo-choo-mobile.png");
 } finally {

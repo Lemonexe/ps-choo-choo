@@ -93,6 +93,7 @@ export interface Diagnostics {
   wheelSpeed: number;
   manualVentRate: number;
   steamRate: number;
+  boilerOutflowRate: number;
   burnRate: number;
   feedRate: number;
   reliefRate: number;
@@ -119,6 +120,7 @@ export const DESIGN = Object.freeze({
   normalLevel: 0.65,
   tubeLevel: 0.28,
   grateArea: 4.32,
+  activeFireCoal: 160,
   heatingArea: 247.15,
   superheaterArea: 86.5,
   cylinders: 2,
