@@ -1,6 +1,6 @@
 import { adhesionLimit, engine, engineContext } from "./cylinder.js";
 import { temperature } from "./heat.js";
-import { bisect, clamp, maximize } from "./math.js";
+import { clamp } from "./math.js";
 import { resistance } from "./motion.js";
 import { ATM, vaporTakeoff } from "./thermo.js";
 import { DESIGN, type Controls, type Diagnostics, type State } from "./types.js";
@@ -8,6 +8,7 @@ import { DESIGN, type Controls, type Diagnostics, type State } from "./types.js"
 type Drive = Pick<Controls, "throttle" | "reverser">;
 type Commands = Pick<Controls, keyof Drive | "pump" | "stoker">;
 type ForceAt = (drive: Drive) => number;
+type ForceSample = { setting: number; force: number };
 
 export interface Autopilot {
   targets: { speed: number; pressure: number; level: number };
@@ -69,57 +70,94 @@ function pullFeedforward(state: State, d: Diagnostics): number {
   return clamp(resistance(state.speed, state.specs) + grade, 0, adhesionLimit(state.controls.sand));
 }
 
-/** Find the increasing branch of full-throttle effort and refine its first peak. */
+/** Sample the increasing branch of full-throttle effort up to demand or its first peak. */
 function driveRange(forceAt: ForceAt, adhesion: number, fullThrottleDemand: number) {
   const fullThrottle = (reverser: number): number => forceAt({ throttle: 1, reverser });
-  const points = [{ gear: MIN_FORWARD_GEAR, force: fullThrottle(MIN_FORWARD_GEAR) }];
+  const points = [{ setting: MIN_FORWARD_GEAR, force: fullThrottle(MIN_FORWARD_GEAR) }];
   for (let i = 1; i <= 10; i++) {
     const previous = points[points.length - 1]!;
     if (previous.force >= adhesion || previous.force >= fullThrottleDemand) break;
     const gear = i / 10;
     const force = fullThrottle(gear);
     if (force < previous.force) {
-      const lo = points[points.length - 2]?.gear ?? previous.gear;
-      const peak = maximize(fullThrottle, lo, gear, 0.005);
-      if (peak.value > previous.force) {
-        points.pop();
-        points.push({ gear: peak.x, force: peak.value });
+      const lo = points[points.length - 2];
+      // Estimate the peak of a parabola through the three samples and verify it once.
+      const left = lo ? (previous.force - lo.force) / (previous.setting - lo.setting) : 0;
+      const right = (force - previous.force) / (gear - previous.setting);
+      const peak = lo
+        ? clamp(
+            (lo.setting + previous.setting) / 2 +
+              (left * (gear - lo.setting)) / (2 * (left - right)),
+            lo.setting,
+            gear,
+          )
+        : (previous.setting + gear) / 2;
+      if (peak > (lo?.setting ?? previous.setting) && peak < gear && peak !== previous.setting) {
+        const peakForce = fullThrottle(peak);
+        if (peakForce > previous.force)
+          points[points.length - 1] = { setting: peak, force: peakForce };
       }
       break;
     }
-    points.push({ gear, force });
+    points.push({ setting: gear, force });
   }
   return points;
+}
+
+function settingForForce(
+  forceAt: (setting: number) => number,
+  low: ForceSample,
+  high: ForceSample,
+  demand: number,
+  maxPull: number,
+): ForceSample {
+  const tolerance = Math.max(100, demand * 0.01);
+  let lo = low;
+  let hi = high;
+  let best = hi.force <= maxPull && hi.force - demand <= demand - lo.force ? hi : lo;
+  for (let probe = 0; probe < 4 && Math.abs(best.force - demand) > tolerance; probe++) {
+    const fraction = (demand - lo.force) / (hi.force - lo.force);
+    // Keep progress through flat regions, such as a regulator setting that starves the cylinders.
+    const setting = lo.setting + clamp(fraction, 0.2, 0.8) * (hi.setting - lo.setting);
+    const sample = { setting, force: forceAt(setting) };
+    if (sample.force <= maxPull && Math.abs(sample.force - demand) < Math.abs(best.force - demand))
+      best = sample;
+    if (sample.force < demand) lo = sample;
+    else hi = sample;
+  }
+  return best;
 }
 
 function allocateDrive(
   forceAt: ForceAt,
   range: ReturnType<typeof driveRange>,
   demand: number,
+  maxPull: number,
 ): Drive {
-  if (demand <= 0) return COAST;
+  demand = clamp(demand, 0, maxPull);
+  if (demand === 0) return COAST;
   const first = range[0]!;
   if (demand <= first.force) {
-    const throttle = bisect(
-      (throttle) => forceAt({ throttle, reverser: first.gear }) - demand,
-      0,
-      1,
-      0.001,
-      1,
+    const throttle = settingForForce(
+      (throttle) => forceAt({ throttle, reverser: first.setting }),
+      { setting: 0, force: 0 },
+      { setting: 1, force: first.force },
+      demand,
+      maxPull,
     );
-    return throttle === 0 ? COAST : { throttle, reverser: first.gear };
+    return throttle.force === 0 ? COAST : { throttle: throttle.setting, reverser: first.setting };
   }
   const index = range.findIndex(({ force }) => force >= demand);
   const hi = range[index]!;
   const lo = range[index - 1]!;
-  const reverser = bisect(
-    (reverser) => forceAt({ throttle: 1, reverser }) - demand,
-    lo.gear,
-    hi.gear,
-    0.001,
-    1,
+  const reverser = settingForForce(
+    (reverser) => forceAt({ throttle: 1, reverser }),
+    lo,
+    hi,
+    demand,
+    maxPull,
   );
-  return { throttle: 1, reverser };
+  return reverser.force === 0 ? COAST : { throttle: 1, reverser: reverser.setting };
 }
 
 /** Keep the bias bounded and integrate only towards an attainable output. */
@@ -189,22 +227,24 @@ export function updateAutopilot(
     clamp((pressureGauge - 2) / 5),
     clamp((d.level - DESIGN.tubeLevel) / 0.12),
   );
-  const forceAt = driveForce(state, d, dt);
-  const range = driveRange(
-    forceAt,
-    adhesion,
-    derate > 0 ? (pull + Math.max(0, pullDelta)) / derate : 0,
-  );
-  const availablePull = range[range.length - 1]!.force;
-  const maxPull = Math.min(availablePull, adhesion * 0.995) * derate;
+  const requestedPull = pull + Math.max(0, pullDelta);
+  const driving = derate > 0 && requestedPull > 0;
+  const checkOverride = pullDelta < 0 && pull > 0 && manual.throttle > 0 && manual.reverser > 0;
+  const forceAt = driving || checkOverride ? driveForce(state, d, dt) : null;
+  const range = driving && forceAt ? driveRange(forceAt, adhesion, requestedPull / derate) : [];
+  const maxPull = Math.min(range.at(-1)?.force ?? 0, adhesion * 0.995) * derate;
+  const manualPull = checkOverride && forceAt ? forceAt(manual) : 0;
   const speed = integrate(
     pull,
     integrals.speed,
     pullDelta,
     maxPull,
     adhesionLimit(true),
-    forceAt(manual),
+    manualPull,
   );
+  const drive = forceAt
+    ? allocateDrive(forceAt, range, pull + speed - integrals.speed, maxPull)
+    : COAST;
 
   const steamAvailable =
     pressureGauge > (0.02 * ATM) / 1e5 && vaporTakeoff(d.boiler).phase !== "liquid";
@@ -262,7 +302,7 @@ export function updateAutopilot(
   else if (d.boilerOutflowRate > DESIGN.maxFeed)
     limit = "Boiler outflow exceeds feedwater capacity.";
   else if (speedError < -0.15 && pull <= 0) limit = "Coasting above the target speed.";
-  else if (speedError > 0.15 && pull >= maxPull)
+  else if (speedError > 0.15 && requestedPull > 0 && pull >= maxPull)
     limit = "Available pull is below the speed controller’s demand.";
   else if (pressureError > 0.25 && bed >= DESIGN.activeFireCoal)
     limit = "The fire is at its output limit.";
@@ -273,7 +313,7 @@ export function updateAutopilot(
     targets,
     integrals: { speed, pressure, level, coal },
     automatic: {
-      ...allocateDrive(forceAt, range, clamp(pull + speed - integrals.speed, 0, maxPull)),
+      ...drive,
       pump: clamp(feed + level - integrals.level, 0, pumpCapacity),
       stoker,
     },
@@ -287,11 +327,17 @@ export function autopilotControls(
   state: State,
   d: Diagnostics,
   dt: number,
+  heldDrive?: Drive,
 ): Controls {
   const manual = state.controls;
   const auto = pilot.automatic;
-  let drive: Drive = auto;
-  if (manual.throttle > 0 && manual.reverser > 0) {
+  let drive: Drive = heldDrive ?? auto;
+  if (
+    !heldDrive &&
+    manual.throttle > 0 &&
+    manual.reverser > 0 &&
+    (manual.throttle !== auto.throttle || manual.reverser !== auto.reverser)
+  ) {
     const forceAt = driveForce(state, d, dt);
     if (forceAt(manual) > forceAt(auto)) drive = manual;
   }

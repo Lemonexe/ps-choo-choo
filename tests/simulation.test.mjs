@@ -58,6 +58,7 @@ test("autopilot backs away from the long-cutoff region when more pull is needed"
   assert.equal(pilot.targets.speed, 27);
   assert.ok(pilot.targets.pressure < s.specs.reliefPressure);
   assert.deepEqual(pilot.automatic, { throttle: 1, reverser: 1, pump: 0, stoker: 0 });
+  const engaged = pilot;
 
   s.speed = 25;
   const original = step(s).diagnostics.force;
@@ -69,6 +70,13 @@ test("autopilot backs away from the long-cutoff region when more pull is needed"
   assert.ok(controls.reverser < 0.65);
   assert.ok(result.diagnostics.force > original);
   balances(result);
+
+  // Half derating should still produce useful pull without exceeding the lower limit.
+  const lowWater = { ...d, level: DESIGN.tubeLevel + 0.06 };
+  const derated = updateAutopilot({ ...engaged, elapsed: 0.24 }, s, lowWater, 0.02);
+  const limited = step({ ...s, controls: autopilotControls(derated, s, lowWater, 0.02) });
+  assert.ok(limited.diagnostics.force > result.diagnostics.force * 0.4);
+  assert.ok(limited.diagnostics.force <= result.diagnostics.force * 0.5);
 });
 test("autopilot retains its targets and avoids winding down against manual overrides", () => {
   const s = hot();
@@ -85,6 +93,8 @@ test("autopilot retains its targets and avoids winding down against manual overr
   for (let tick = 0; tick < 40; tick++) pilot = updateAutopilot(pilot, s, aboveTarget, 0.02);
   assert.deepEqual(pilot.targets, engaged.targets);
   assert.deepEqual(pilot.integrals, engaged.integrals);
+  assert.equal(pilot.automatic.throttle, 0);
+  assert.equal(pilot.automatic.reverser, 0);
   assert.deepEqual(autopilotControls(pilot, s, aboveTarget, 0.02), s.controls);
   assert.match(autopilotBlockReason({ ...s, speed: -0.01 }, d), /reverse/);
   assert.match(autopilotBlockReason({ ...s, speed: 0 }, d), /moving forward/);

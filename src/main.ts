@@ -180,7 +180,11 @@ function advance(): void {
       autopilot && !autopilotBlockReason(state, diagnostics, autopilot.targets)
         ? updateAutopilot(autopilot, state, diagnostics, DT)
         : null;
-    const controls = pilot ? autopilotControls(pilot, state, diagnostics, DT) : null;
+    // Keep the selected drive between controller updates. sync() refreshes it on slider changes.
+    const heldDrive = pilot?.automatic === autopilot?.automatic ? appliedControls : null;
+    const controls = pilot
+      ? autopilotControls(pilot, state, diagnostics, DT, heldDrive ?? undefined)
+      : null;
     const next = step(controls ? { ...state, controls } : state, DT, { ashChuteOpen });
     // Physics uses the applied commands. The sliders and snapshots retain manual inputs.
     state = controls ? { ...next.state, controls: state.controls } : next.state;
