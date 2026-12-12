@@ -139,24 +139,6 @@
             </p>
           </details>
           <details>
-            <summary>How does Autopilot work?</summary>
-            <p>
-              Enable the automatic coal stoker, release the brake, and get the locomotive moving
-              forward before engaging Autopilot. Its proportional–integral (PI) controller targets
-              the captured speed, boiler pressure, and water level. It adjusts throttle and running
-              gear for pull, the feedwater pump for water level, and the stoker for firebed mass.
-              The boiler pressure target stays below the relief setting. The locomotive may slow on
-              a climb or gain speed while coasting downhill.
-            </p>
-            <p>
-              You can request more pull with throttle and running gear, or ask for more feedwater or
-              coal. The readouts show the applied settings, and Autopilot keeps its targets during
-              an override. Applying the brake, stopping, reversing, or switching to manual firing
-              turns Autopilot off. The sliders then control the locomotive directly. Engage it again
-              to capture new targets.
-            </p>
-          </details>
-          <details>
             <summary>How is the efficiency calculated?</summary>
             <p>
               The Driving cab shows an estimated <i>thermal</i> efficiency for the main steam cycle,
@@ -190,6 +172,25 @@
             <p>
               Pressures are shown as gauge, but calculations use absolute pressures. Temperatures
               are in °C. Energy in J or derivatives, mass in kg or SI tonnes.
+            </p>
+          </details>
+          <details>
+            <summary>How does Autopilot work?</summary>
+            <p>
+              Enable the automatic coal stoker, release the brake, and get the locomotive moving
+              forward before engaging Autopilot. Its proportional–integral (PI) controller targets
+              the captured speed, boiler pressure, and water level. It adjusts throttle and running
+              gear for pull, the feedwater pump for water level, and the stoker for firebed mass.
+              The boiler pressure target stays below the relief setting. The locomotive may slow on
+              a climb or gain speed while coasting downhill.
+            </p>
+            <p>
+              You can request more pull with throttle and running gear, or ask for more feedwater or
+              coal. The readouts show the applied settings, and Autopilot keeps its targets during
+              an override. Applying the brake, stopping, reversing, or switching to manual firing
+              turns Autopilot off. The sliders then control the locomotive directly. Autopilot
+              remembers its targets when turned off. While it is on, use Reset to capture the
+              current speed, boiler pressure, and water level.
             </p>
           </details>
         </section>
@@ -260,7 +261,18 @@
                   disabled
                 />
               </label>
-              <small id="autopilot-status" role="status" hidden></small>
+              <div class="autopilot-targets">
+                <small id="autopilot-status" role="status" hidden></small>
+                <button
+                  class="button"
+                  id="autopilot-reset"
+                  type="button"
+                  aria-label="Reset autopilot targets"
+                  hidden
+                >
+                  Reset
+                </button>
+              </div>
               <small id="autopilot-override" hidden>
                 Sliders request manual overrides. Readouts show applied settings.
               </small>

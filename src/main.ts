@@ -35,6 +35,7 @@ let state = initialState(),
 let playbackSpeed = 1;
 let ashChuteOpen = false;
 let autopilot: Autopilot | null = null;
+let rememberedTargets: Autopilot["targets"] | undefined;
 let appliedControls: Controls | null = null;
 let efficiencyTipDismissed = false;
 let lastSave = 0,
@@ -169,13 +170,14 @@ function cabState(): typeof state {
   return { ...state, controls: { ...state.controls, throttle, reverser, pump, stoker } };
 }
 function disengageAutopilot(): void {
+  if (autopilot) rememberedTargets = autopilot.targets;
   autopilot = null;
   appliedControls = null;
 }
 function advance(): void {
   try {
     const pilot =
-      autopilot && !autopilotBlockReason(state, diagnostics, autopilot)
+      autopilot && !autopilotBlockReason(state, diagnostics, autopilot.targets)
         ? updateAutopilot(autopilot, state, diagnostics, DT)
         : null;
     const controls = pilot ? autopilotControls(pilot, state, diagnostics, DT) : null;
@@ -183,7 +185,7 @@ function advance(): void {
     // Physics uses the applied commands. The sliders and snapshots retain manual inputs.
     state = controls ? { ...next.state, controls: state.controls } : next.state;
     diagnostics = next.diagnostics;
-    if (pilot && !autopilotBlockReason(state, diagnostics, pilot)) {
+    if (pilot && !autopilotBlockReason(state, diagnostics, pilot.targets)) {
       autopilot = pilot;
       appliedControls = controls;
     } else disengageAutopilot();
@@ -196,12 +198,12 @@ function advance(): void {
 
 function syncAutopilot(): void {
   const input = element<HTMLInputElement>("autopilot");
-  const reason = autopilotBlockReason(state, diagnostics);
+  const targets = autopilot?.targets;
+  const reason = autopilotBlockReason(state, diagnostics, targets ?? rememberedTargets);
   input.checked = autopilot !== null;
   input.disabled = Boolean(reason);
   const label = element("autopilot-switch");
   if (label.title !== reason) label.title = reason;
-  const targets = autopilot?.targets;
   setText(
     "autopilot-status",
     targets
@@ -209,13 +211,15 @@ function syncAutopilot(): void {
       : reason,
   );
   element("autopilot-status").hidden = !targets && !reason;
+  element("autopilot-reset").hidden = !autopilot;
   setText("autopilot-limit", autopilot?.limit ?? "");
   element("autopilot-limit").hidden = !autopilot?.limit;
   element("autopilot-override").hidden = !targets;
 }
 
 function sync(): void {
-  if (autopilot && autopilotBlockReason(state, diagnostics, autopilot)) disengageAutopilot();
+  if (autopilot && autopilotBlockReason(state, diagnostics, autopilot.targets))
+    disengageAutopilot();
   appliedControls = autopilot ? autopilotControls(autopilot, state, diagnostics, DT) : null;
   syncAutopilot();
   for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const)
@@ -380,7 +384,7 @@ element("dismiss-efficiency-tip").addEventListener("click", () => {
 element<HTMLInputElement>("autopilot").addEventListener("change", (event) => {
   const input = event.currentTarget as HTMLInputElement;
   if (input.checked && !autopilot) {
-    autopilot = engageAutopilot(state, diagnostics, DT);
+    autopilot = engageAutopilot(state, diagnostics, DT, rememberedTargets);
     if (autopilot) {
       state = {
         ...state,
@@ -391,6 +395,14 @@ element<HTMLInputElement>("autopilot").addEventListener("change", (event) => {
   sync();
   dirty = true;
   save();
+});
+element("autopilot-reset").addEventListener("click", () => {
+  if (!autopilot) return;
+  const reset = engageAutopilot(cabState(), diagnostics, DT);
+  if (!reset) return;
+  autopilot = reset;
+  sync();
+  dirty = true;
 });
 for (const id of ["throttle", "reverser", "stoker", "pump", "brake"] as const) {
   element<HTMLInputElement>(id).addEventListener("input", () => {

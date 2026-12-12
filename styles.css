@@ -509,6 +509,16 @@ input[type="range"]::-moz-range-thumb {
   font-size: 9px;
   color: var(--muted);
 }
+.autopilot-targets {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.autopilot-targets .button {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 10px;
+}
 .autopilot-control [hidden] {
   display: none;
 }

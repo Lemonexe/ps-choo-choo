@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { serve } from "./serve.mjs";
-import { initialState, manage } from "../dist/physics/simulation.js";
-import { pt } from "../dist/physics/thermo.js";
+import { initialState, inspect, manage } from "../dist/physics/simulation.js";
+import { ATM, pt } from "../dist/physics/thermo.js";
 import { DESIGN } from "../dist/physics/types.js";
-import { encode } from "../dist/persistence.js";
+import { encode, readSave, STORAGE_KEY } from "../dist/persistence.js";
 import { fileURLToPath } from "node:url";
 
 const server = serve(
@@ -598,6 +598,8 @@ try {
   await pilotPage.goto(base);
   const pilot = pilotPage.getByRole("switch", { name: "Autopilot" });
   const pilotStatus = pilotPage.locator("#autopilot-status");
+  const resetTargets = pilotPage.locator("#autopilot-reset");
+  await expect(resetTargets).toBeHidden();
   await expect(pilot).toBeDisabled();
   await expect(pilotPage.locator("#autopilot-switch")).toHaveAttribute("title", /coal stoker/);
   await pilotPage.locator("#tab-specs").click();
@@ -605,6 +607,8 @@ try {
   await pilotPage.locator("#tab-cab").click();
   await pilot.check();
   await expect(pilotStatus).toContainText("28.8 km/h");
+  const originalTargets = await pilotStatus.textContent();
+  await expect(resetTargets).toBeVisible();
   await expect(pilotPage.locator("#throttle")).toHaveValue("0");
   await expect(pilotPage.locator("#throttle-value")).toHaveText("30%");
   await pilotPage.locator("#throttle").fill("100");
@@ -624,11 +628,26 @@ try {
   await pilotPage.locator("#brake").fill("20");
   await expect(pilot).not.toBeChecked();
   await expect(pilot).toBeDisabled();
+  await expect(resetTargets).toBeHidden();
   await expect(pilotStatus).toHaveText("Release the train brake.");
   await expect(pilotPage.locator("#throttle-value")).toHaveText("0%");
   await pilotPage.locator("#run").click();
   await pilotPage.locator("#brake").fill("0");
   await pilot.check();
+  await expect(pilotStatus).toHaveText(originalTargets);
+  await pilot.uncheck();
+  await expect(resetTargets).toBeHidden();
+  await pilot.check();
+  await expect(pilotStatus).toHaveText(originalTargets);
+  const { state: pausedCruise } = readSave(
+    await pilotPage.evaluate((key) => localStorage.getItem(key), STORAGE_KEY),
+  );
+  const current = inspect(pausedCruise);
+  const currentTargets = `Targets · ${(pausedCruise.speed * 3.6).toFixed(1)} km/h · ${((current.boiler.p - ATM) / 1e5).toFixed(2)} bar · ${(current.level * 100).toFixed(0)}% water`;
+  assert.notEqual(currentTargets, originalTargets);
+  await resetTargets.click();
+  await expect(pilot).toBeChecked();
+  await expect(pilotStatus).toHaveText(currentTargets);
   await pilotPage.locator("#reverser").fill("-10");
   await expect(pilot).not.toBeChecked();
   await expect(pilotPage.locator("#reverser")).toHaveValue("0");
@@ -638,6 +657,12 @@ try {
   await pilotPage.locator("#tab-cab").click();
   await expect(pilot).not.toBeChecked();
   await expect(pilot).toBeDisabled();
+  await expect(resetTargets).toBeHidden();
+  await pilotPage.locator("#tab-specs").click();
+  await pilotPage.locator("#automaticStoker").check();
+  await pilotPage.locator("#tab-cab").click();
+  await pilot.check();
+  await expect(pilotStatus).toHaveText(currentTargets);
   await pilotPage.close();
 
   await testTerrain(browser, base);

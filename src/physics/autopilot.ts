@@ -31,14 +31,18 @@ function pressureCeiling(state: State): number {
   return relief - Math.min(25_000, (relief - ATM) * 0.05);
 }
 
-export function autopilotBlockReason(state: State, d: Diagnostics, pilot?: Autopilot): string {
+export function autopilotBlockReason(
+  state: State,
+  d: Diagnostics,
+  targets?: Autopilot["targets"],
+): string {
   if (!state.specs.automaticStoker) return "Enable Automatic coal stoker in Specifications.";
   if (state.controls.brake > 0) return "Release the train brake.";
   if (state.speed < 0 || state.controls.reverser < 0) return "Autopilot is unavailable in reverse.";
   if (state.speed === 0) return "Get the locomotive moving forward.";
   if (d.level === null || d.level <= 0 || d.level >= 1)
     return "Autopilot requires a boiler water level between empty and full.";
-  if (pilot && pilot.targets.pressure > pressureCeiling(state))
+  if (targets && targets.pressure > pressureCeiling(state))
     return "The relief setting is too low for the captured pressure target.";
   return "";
 }
@@ -132,19 +136,28 @@ function integrate(
   return clamp(integral + increment, -bound, bound);
 }
 
-export function engageAutopilot(state: State, d: Diagnostics, dt: number): Autopilot | null {
-  if (autopilotBlockReason(state, d) || d.level === null) return null;
+export function engageAutopilot(
+  state: State,
+  d: Diagnostics,
+  dt: number,
+  targets?: Autopilot["targets"],
+): Autopilot | null {
+  if (autopilotBlockReason(state, d, targets) || d.level === null) return null;
   const { throttle, reverser, pump, stoker } = state.controls;
-  const pressure = Math.min(d.boiler.p, pressureCeiling(state));
+  targets ??= {
+    speed: state.speed,
+    pressure: Math.min(d.boiler.p, pressureCeiling(state)),
+    level: d.level,
+  };
   const coal = Math.min(state.fire.coal, DESIGN.activeFireCoal);
   return {
-    targets: { speed: state.speed, pressure, level: d.level },
+    targets,
     automatic: { throttle, reverser, pump, stoker },
     integrals: {
       speed: driveForce(state, d, dt)({ throttle, reverser }) - pullFeedforward(state, d),
       pressure: Math.min(
         DESIGN.activeFireCoal,
-        coal - (PRESSURE_KP * (pressure - d.boiler.p)) / 1e5,
+        coal - (PRESSURE_KP * (targets.pressure - d.boiler.p)) / 1e5,
       ),
       level: pump - Math.min(1, d.boilerOutflowRate / DESIGN.maxFeed),
       coal: stoker - d.burnRate / DESIGN.maxStoker,
